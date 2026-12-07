@@ -102,6 +102,35 @@ td select{padding:5px 8px;min-width:120px}
   </form>
 </div>
 
+<!-- Two-step verification: first-time setup (QR) -->
+<div id="vEnroll" class="center hidden">
+  <form class="box" id="fEnroll">
+    <h1>Set up verification</h1>
+    <p>Scan the QR code with your authenticator app, then type the 6-digit code it shows.</p>
+    <div style="text-align:center;margin:8px 0"><img id="eQr" alt="QR code" style="width:200px;height:200px;background:#fff;border-radius:8px;padding:6px"></div>
+    <label>Or type this key in the app (save it somewhere safe)</label>
+    <div id="eSecret" style="font-family:ui-monospace,Consolas,monospace;font-size:13px;word-break:break-all;background:#17181c;border:1px solid var(--line);border-radius:8px;padding:9px 10px"></div>
+    <label>6-digit code</label>
+    <input id="eCode" inputmode="numeric" maxlength="6" autocomplete="one-time-code" required>
+    <div class="err" id="eErr"></div>
+    <button class="btn" type="submit" id="bEnroll">Confirm</button>
+    <button class="btn ghost" type="button" id="bEnrollOut" style="margin-top:8px">Cancel</button>
+  </form>
+</div>
+
+<!-- Two-step verification: code on every sign in -->
+<div id="vCode" class="center hidden">
+  <form class="box" id="fCode">
+    <h1>Verification code</h1>
+    <p>Open your authenticator app and type the 6-digit code.</p>
+    <label>6-digit code</label>
+    <input id="cCode" inputmode="numeric" maxlength="6" autocomplete="one-time-code" required>
+    <div class="err" id="cErr"></div>
+    <button class="btn" type="submit" id="bCode">Verify</button>
+    <button class="btn ghost" type="button" id="bCodeOut" style="margin-top:8px">Cancel</button>
+  </form>
+</div>
+
 <!-- App -->
 <div id="app" class="hidden">
   <nav>
@@ -154,7 +183,7 @@ function h(tag,attrs,kids){
 }
 function clear(e){while(e.firstChild)e.removeChild(e.firstChild)}
 function toast(msg,bad){var t=$("toast");t.textContent=msg;t.className="toast"+(bad?" bad":"");clearTimeout(toast._t);toast._t=setTimeout(function(){t.className="toast hidden"},3500)}
-function show(v){["vSetup","vLogin","app"].forEach(function(i){$(i).classList.toggle("hidden",i!==v)})}
+function show(v){["vSetup","vLogin","vEnroll","vCode","app"].forEach(function(i){$(i).classList.toggle("hidden",i!==v)})}
 
 /* ---------- API ---------- */
 function base(){return cfg.url.replace(/\/+$/,"")}
@@ -184,6 +213,46 @@ function ensureToken(){
   return authCall("refresh_token",{refresh_token:sess.refresh_token}).then(saveSess).catch(function(e){logout();throw e});
 }
 function logout(){sess=null;LS.del("n4_sess");clearInterval(st.timer);show("vLogin")}
+
+/* ---------- two-step verification (authenticator app) ---------- */
+var enrollFactor=null;
+function aalOf(t){
+  try{var p=t.split(".")[1].replace(/-/g,"+").replace(/_/g,"/");while(p.length%4)p+="=";return JSON.parse(atob(p)).aal}catch(e){return null}
+}
+function authReq(method,path,body){
+  return fetch(base()+path,{method:method,headers:{apikey:cfg.key,Authorization:"Bearer "+sess.access_token,"Content-Type":"application/json"},body:body?JSON.stringify(body):undefined})
+   .then(function(r){return r.text().then(function(t){
+     var j=null;try{j=t?JSON.parse(t):null}catch(e){}
+     if(!r.ok)throw new Error((j&&(j.msg||j.message||j.error_description))||("HTTP "+r.status));
+     return j;
+   })});
+}
+function route(){
+  if(!sess){show("vLogin");return}
+  if(aalOf(sess.access_token)==="aal2"){start();return}
+  authReq("GET","/auth/v1/user").then(function(u){
+    var f=(u&&u.factors)||[];
+    var ok=f.filter(function(x){return x.factor_type==="totp"&&x.status==="verified"});
+    if(ok.length){show("vCode");$("cCode").value="";$("cErr").textContent="";$("cCode").focus()}
+    else startEnroll(f);
+  }).catch(function(er){$("eLogin").textContent=er.message;show("vLogin")});
+}
+function startEnroll(all){
+  show("vEnroll");$("eErr").textContent="";$("eCode").value="";
+  var un=(all||[]).filter(function(x){return x.status!=="verified"}).map(function(x){
+    return authReq("DELETE","/auth/v1/factors/"+x.id).catch(function(){});
+  });
+  Promise.all(un).then(function(){
+    return authReq("POST","/auth/v1/factors",{factor_type:"totp",friendly_name:"Panel "+Date.now(),issuer:"Nanzbee4K Panel"});
+  }).then(function(d){
+    enrollFactor=d.id;$("eQr").src=d.totp.qr_code;$("eSecret").textContent=d.totp.secret;
+  }).catch(function(er){$("eErr").textContent=er.message});
+}
+function verifyCode(factorId,code){
+  return authReq("POST","/auth/v1/factors/"+factorId+"/challenge").then(function(c){
+    return authReq("POST","/auth/v1/factors/"+factorId+"/verify",{challenge_id:c.id,code:code});
+  }).then(function(j){saveSess(j)});
+}
 
 /* ---------- data ---------- */
 function load(){
@@ -527,7 +596,7 @@ function start(){
 }
 function boot(){
   if(!cfg.url||!cfg.key){show("vSetup");return}
-  if(sess)start();else show("vLogin");
+  if(sess)route();else show("vLogin");
 }
 $("fSetup").addEventListener("submit",function(e){
   e.preventDefault();
@@ -539,10 +608,29 @@ $("bReset").addEventListener("click",function(){LS.del("n4_url");LS.del("n4_key"
 $("fLogin").addEventListener("submit",function(e){
   e.preventDefault();$("eLogin").textContent="";$("bLogin").disabled=true;
   authCall("password",{email:$("lEmail").value.trim(),password:$("lPass").value})
-   .then(function(j){saveSess(j);$("lPass").value="";start()})
+   .then(function(j){saveSess(j);$("lPass").value="";route()})
    .catch(function(er){$("eLogin").textContent=er.message})
    .then(function(){$("bLogin").disabled=false});
 });
+$("fEnroll").addEventListener("submit",function(e){
+  e.preventDefault();$("eErr").textContent="";$("bEnroll").disabled=true;
+  verifyCode(enrollFactor,$("eCode").value.trim())
+   .then(function(){$("eCode").value="";start()})
+   .catch(function(er){$("eErr").textContent=er.message})
+   .then(function(){$("bEnroll").disabled=false});
+});
+$("fCode").addEventListener("submit",function(e){
+  e.preventDefault();$("cErr").textContent="";$("bCode").disabled=true;
+  authReq("GET","/auth/v1/user").then(function(u){
+    var f=((u&&u.factors)||[]).filter(function(x){return x.factor_type==="totp"&&x.status==="verified"})[0];
+    if(!f)throw new Error("No verification factor found");
+    return verifyCode(f.id,$("cCode").value.trim());
+  }).then(function(){$("cCode").value="";start()})
+   .catch(function(er){$("cErr").textContent=er.message})
+   .then(function(){$("bCode").disabled=false});
+});
+$("bEnrollOut").addEventListener("click",logout);
+$("bCodeOut").addEventListener("click",logout);
 $("bOut").addEventListener("click",logout);
 $("bRef").addEventListener("click",load);
 Array.prototype.forEach.call(document.querySelectorAll("nav button[data-p]"),function(b){
