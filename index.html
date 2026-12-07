@@ -245,7 +245,7 @@ function startEnroll(all){
   Promise.all(un).then(function(){
     return authReq("POST","/auth/v1/factors",{factor_type:"totp",friendly_name:"Panel "+Date.now(),issuer:"Nanzbee4K Panel"});
   }).then(function(d){
-    enrollFactor=d.id;$("eQr").src=d.totp.qr_code;$("eSecret").textContent=d.totp.secret;
+    enrollFactor=d.id;(function(q){var i=q.indexOf(","),s=(q.indexOf("<svg")>=0)?q.slice(q.indexOf("<svg")):null;$("eQr").src=s?("data:image/svg+xml;charset=utf-8,"+encodeURIComponent(s)):q})(d.totp.qr_code||"");$("eSecret").textContent=d.totp.secret;
   }).catch(function(er){$("eErr").textContent=er.message});
 }
 function verifyCode(factorId,code){
