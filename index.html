@@ -50,6 +50,8 @@ tr:last-child td{border-bottom:0}
 .mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
 td select{padding:5px 8px;min-width:120px}
 .tag{font-size:11px;background:#2d3038;border-radius:6px;padding:2px 7px;color:var(--acc)}
+.rtag{font-size:11px;background:#3a1f22;border:1px solid var(--bad);border-radius:6px;padding:2px 7px;color:var(--bad);margin-left:8px}
+.card.bad .n{color:var(--bad)}
 .sw{position:relative;display:inline-block;width:36px;height:20px}
 .sw input{opacity:0;width:0;height:0}
 .sw span{position:absolute;inset:0;background:#3a3d46;border-radius:20px;cursor:pointer;transition:.15s}
@@ -138,6 +140,7 @@ td select{padding:5px 8px;min-width:120px}
     <button data-p="dash" class="on">Dashboard</button>
     <button data-p="dev">Devices</button>
     <button data-p="dom">Domains</button>
+    <button data-p="sw">Switch log</button>
     <button data-p="mac">Add by MAC</button>
     <div class="sp"></div>
     <button id="bOut">Sign out</button>
@@ -152,6 +155,7 @@ td select{padding:5px 8px;min-width:120px}
     <section id="pUpd" class="hidden"></section>
     <section id="pDev" class="hidden"></section>
     <section id="pDom" class="hidden"></section>
+    <section id="pSw" class="hidden"></section>
     <section id="pMac" class="hidden"></section>
   </main>
 </div>
@@ -168,7 +172,7 @@ var LS={get:function(k){try{return localStorage.getItem(k)}catch(e){return null}
 
 var cfg={url:LS.get("n4_url")||"https://rqeglwzcyczvlqppftoj.supabase.co",key:LS.get("n4_key")||"sb_publishable_zazAI4-a9llxCmvtsM9yBg_v3wHmMs7"};
 var sess=null; try{sess=JSON.parse(LS.get("n4_sess")||"null")}catch(e){}
-var st={devices:[],domains:[],cm:{},pr:{},pend:[],tab:"clients",page:"dash",q:"",onlyOn:false,hide:LS.get("n4_hide")==="1",timer:null};
+var st={devices:[],domains:[],cm:{},red:{},sw:[],pr:{},pend:[],tab:"clients",page:"dash",q:"",onlyOn:false,hide:LS.get("n4_hide")==="1",timer:null};
 
 function h(tag,attrs,kids){
   var e=document.createElement(tag);
@@ -259,16 +263,19 @@ function load(){
   return Promise.all([
     api("/rest/v1/panel_devices?select=*"),
     api("/rest/v1/domains?select=*&order=id"),
-    api("/rest/v1/customers?select=username,is_client"),
+    api("/rest/v1/customers?select=username,is_client,all_failed_at"),
     api("/rest/v1/panel_presence?select=*").catch(function(){return []}),
     st.page==="mac"?api("/rest/v1/rpc/list_pending",{method:"POST",body:{}}).catch(function(){return null}):Promise.resolve(null),
-    st.page==="dash"?api("/rest/v1/rpc/app_latest",{method:"POST",body:{}}).catch(function(){return null}):Promise.resolve(null)
+    st.page==="dash"?api("/rest/v1/rpc/app_latest",{method:"POST",body:{}}).catch(function(){return null}):Promise.resolve(null),
+    st.page==="sw"?api("/rest/v1/domain_switches?select=*&order=created_at.desc&limit=100").catch(function(){return null}):Promise.resolve(null)
   ]).then(function(r){
+    if(r[6])st.sw=r[6];
     if(r[5])st.upd=r[5];
     st.pr={};(r[3]||[]).forEach(function(x){st.pr[x.device_code]=x});
     if(r[4])st.pend=r[4];
     st.devices=r[0]||[];st.domains=r[1]||[];
-    st.cm={};(r[2]||[]).forEach(function(c){st.cm[c.username]=!!c.is_client});
+    st.cm={};st.red={};
+    (r[2]||[]).forEach(function(c){st.cm[c.username]=!!c.is_client;if(c.all_failed_at)st.red[c.username]=c.all_failed_at});
     var d=new Date();$("stamp").textContent="Updated "+d.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"});
     render();
   }).catch(function(e){toast(e.message,true)});
@@ -305,17 +312,19 @@ function render(force){
   $("pUpd").classList.toggle("hidden",st.page!=="dash");
   $("pDev").classList.toggle("hidden",st.page!=="dev");
   $("pDom").classList.toggle("hidden",st.page!=="dom");
-  $("title").textContent={dash:"Dashboard",dev:"Devices",dom:"Domains",mac:"Add by MAC"}[st.page];
+  $("pSw").classList.toggle("hidden",st.page!=="sw");
+  $("title").textContent={dash:"Dashboard",dev:"Devices",dom:"Domains",sw:"Switch log",mac:"Add by MAC"}[st.page];
   Array.prototype.forEach.call(document.querySelectorAll("nav button[data-p]"),function(b){b.classList.toggle("on",b.dataset.p===st.page)});
-  if(st.page==="dash"){rDash();rUpd()}else if(st.page==="dev")rDev();else if(st.page==="dom")rDom();else rMac();
+  if(st.page==="dash"){rDash();rUpd()}else if(st.page==="dev")rDev();else if(st.page==="dom")rDom();else if(st.page==="sw")rSw();else rMac();
 }
 function rDash(){
   var p=$("pDash");clear(p);
   var cl=clients(),on=cl.filter(isOn).length,L=latest();
   var old=cl.filter(function(d){return (d.app_code||0)<L}).length;
   var nw=st.devices.length-cl.length;
-  function c(n,l){return h("div",{class:"card"},[h("div",{class:"n",text:String(n)}),h("div",{class:"l",text:l})])}
-  p.appendChild(h("div",{class:"cards"},[c(on,"Online now"),c(cl.length,"Clients"),c(old,"Old version"),c(nw,"New (not clients)")]));
+  var failed=Object.keys(st.red).filter(function(u){return st.cm[u]}).length;
+  function c(n,l,bad){return h("div",{class:"card"+(bad?" bad":"")},[h("div",{class:"n",text:String(n)}),h("div",{class:"l",text:l})])}
+  p.appendChild(h("div",{class:"cards"},[c(on,"Online now"),c(cl.length,"Clients"),c(old,"Old version"),c(nw,"New (not clients)"),c(failed,"All hosts failed",failed>0)]));
 }
 /* ---------- country flag ---------- */
 var CC={"kuwait":"kw","saudi arabia":"sa","united arab emirates":"ae","qatar":"qa","bahrain":"bh","oman":"om","iraq":"iq","jordan":"jo","lebanon":"lb","syria":"sy","egypt":"eg","yemen":"ye","palestine":"ps","israel":"il","turkey":"tr","türkiye":"tr","iran":"ir","united states":"us","united kingdom":"gb","germany":"de","france":"fr","canada":"ca","australia":"au","india":"in","pakistan":"pk","bangladesh":"bd","sri lanka":"lk","nepal":"np","philippines":"ph","indonesia":"id","malaysia":"my","singapore":"sg","thailand":"th","china":"cn","japan":"jp","south korea":"kr","russia":"ru","ukraine":"ua","poland":"pl","romania":"ro","bulgaria":"bg","hungary":"hu","czechia":"cz","austria":"at","switzerland":"ch","italy":"it","spain":"es","portugal":"pt","netherlands":"nl","belgium":"be","luxembourg":"lu","ireland":"ie","denmark":"dk","sweden":"se","norway":"no","finland":"fi","greece":"gr","cyprus":"cy","morocco":"ma","algeria":"dz","tunisia":"tn","libya":"ly","sudan":"sd","south sudan":"ss","somalia":"so","ethiopia":"et","eritrea":"er","kenya":"ke","nigeria":"ng","south africa":"za","afghanistan":"af","uzbekistan":"uz","kazakhstan":"kz","azerbaijan":"az","georgia":"ge","armenia":"am","brazil":"br","mexico":"mx","argentina":"ar","hong kong":"hk","taiwan":"tw","vietnam":"vn","new zealand":"nz","mauritania":"mr","djibouti":"dj","comoros":"km"};
@@ -398,7 +407,7 @@ function rDev(){
         if(x.id===d.domain_no)o.selected=true;sel.appendChild(o);
       });
       tb.appendChild(h("tr",null,[
-        h("td",{text:d.username||"-"}),
+        h("td",null,[d.username||"-",st.red[d.username]?h("span",{class:"rtag",title:"Every host failed for this customer. Last report: "+kwTime(st.red[d.username]),text:"All hosts failed"}):null]),
         h("td",{class:"mono",text:d.mac||"-"}),
         h("td",null,[flagEl(d)]),
         h("td",{text:d.app_version||"-"}),
@@ -522,6 +531,30 @@ function setDomain(d,val,sel){
    }).catch(function(e){toast(e.message,true);sel.value=(d.domain_no==null?"":String(d.domain_no))})
    .then(function(){sel.disabled=false});
 }
+function rSw(){
+  var p=$("pSw");clear(p);
+  var list=st.sw||[];
+  p.appendChild(h("div",{class:"tools"},[h("span",{style:"color:var(--mute);font-size:12px",text:"Automatic host changes made when a customer could not reach his host. Last 100, kept 90 days. Times are Kuwait time."})]));
+  if(!list.length){p.appendChild(h("div",{class:"empty",text:"No automatic switches yet"}));return}
+  function dn(id){
+    if(id==null)return "-";
+    var x=st.domains.filter(function(d){return d.id===id})[0];
+    return "#"+id+(x?"  "+mask(x.url):"  (deleted)");
+  }
+  var tb=h("tbody");
+  list.forEach(function(r){
+    var bad=r.reason==="all_failed";
+    tb.appendChild(h("tr",null,[
+      h("td",{text:kwTime(r.created_at)}),
+      h("td",{text:r.username||"-"}),
+      h("td",{class:"mono",text:dn(r.from_domain_id)}),
+      h("td",{class:"mono",text:bad?"-":dn(r.to_domain_id)}),
+      h("td",null,[bad?h("span",{class:"rtag",style:"margin-left:0",text:"All hosts failed"}):h("span",{class:"tag",text:"Switched"})])
+    ]));
+  });
+  p.appendChild(h("div",{class:"tw"},[h("table",null,[
+    h("thead",null,[h("tr",null,["When","User","From","To","Result"].map(function(x){return h("th",{text:x})}))]),tb])]));
+}
 function rDom(){
   var p=$("pDom");
   // الصفحة بتتحدّث كل 10 ثواني وبتعيد بناء هالنموذج: منحفظ اللي عم تكتبه ومكان المؤشر قبل ما نمسح
@@ -627,7 +660,7 @@ $("bCodeOut").addEventListener("click",logout);
 $("bOut").addEventListener("click",logout);
 $("bRef").addEventListener("click",load);
 Array.prototype.forEach.call(document.querySelectorAll("nav button[data-p]"),function(b){
-  b.addEventListener("click",function(){st.page=b.dataset.p;render(true);if(st.page==="mac")load()});
+  b.addEventListener("click",function(){st.page=b.dataset.p;render(true);if(st.page==="mac"||st.page==="sw")load()});
 });
 boot();
 })();
