@@ -172,7 +172,7 @@ var LS={get:function(k){try{return localStorage.getItem(k)}catch(e){return null}
 
 var cfg={url:LS.get("n4_url")||"https://rqeglwzcyczvlqppftoj.supabase.co",key:LS.get("n4_key")||"sb_publishable_zazAI4-a9llxCmvtsM9yBg_v3wHmMs7"};
 var sess=null; try{sess=JSON.parse(LS.get("n4_sess")||"null")}catch(e){}
-var st={devices:[],domains:[],cm:{},red:{},sw:[],pr:{},pend:[],tab:"clients",page:"dash",q:"",onlyOn:false,hide:LS.get("n4_hide")==="1",timer:null};
+var st={devices:[],domains:[],cm:{},red:{},sw:[],pr:{},pend:[],push:[],tab:"clients",page:"dash",q:"",onlyOn:false,hide:LS.get("n4_hide")==="1",timer:null};
 
 function h(tag,attrs,kids){
   var e=document.createElement(tag);
@@ -263,18 +263,21 @@ function load(){
   return Promise.all([
     api("/rest/v1/panel_devices?select=*"),
     api("/rest/v1/domains?select=*&order=id"),
-    api("/rest/v1/customers?select=username,is_client,all_failed_at"),
+    api("/rest/v1/customers?select=username,is_client,all_failed_at,domain_id"),
     api("/rest/v1/panel_presence?select=*").catch(function(){return []}),
     st.page==="mac"?api("/rest/v1/rpc/list_pending",{method:"POST",body:{}}).catch(function(){return null}):Promise.resolve(null),
     st.page==="dash"?api("/rest/v1/rpc/app_latest",{method:"POST",body:{}}).catch(function(){return null}):Promise.resolve(null),
-    st.page==="sw"?api("/rest/v1/domain_switches?select=*&order=created_at.desc&limit=100").catch(function(){return null}):Promise.resolve(null)
+    st.page==="sw"?api("/rest/v1/domain_switches?select=*&order=created_at.desc&limit=100").catch(function(){return null}):Promise.resolve(null),
+    st.page==="mac"?api("/rest/v1/pushed_playlists?select=id,device_code,username,domain_id,created_at,expires_at,delivered_at&order=id.desc&limit=50").catch(function(){return null}):Promise.resolve(null)
   ]).then(function(r){
+    if(r[7])st.push=r[7];
     if(r[6])st.sw=r[6];
     if(r[5])st.upd=r[5];
     st.pr={};(r[3]||[]).forEach(function(x){st.pr[x.device_code]=x});
     if(r[4])st.pend=r[4];
     st.devices=r[0]||[];st.domains=r[1]||[];
     st.cm={};st.red={};
+    st.cust=r[2]||[];
     (r[2]||[]).forEach(function(c){st.cm[c.username]=!!c.is_client;if(c.all_failed_at)st.red[c.username]=c.all_failed_at});
     var d=new Date();$("stamp").textContent="Updated "+d.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"});
     render();
@@ -291,6 +294,11 @@ function dur(a,b){
 }
 function isClient(d){return !!st.cm[d.username]}
 function clients(){return st.devices.filter(isClient)}
+// عملاء (Clients) مو موجودين على أي جهاز هلأ (مثلاً بدّلوا الحساب على نفس الجهاز): بنعرضهم للقراءة بس
+function noDevice(){
+  var on={};st.devices.forEach(function(d){on[d.username]=1});
+  return (st.cust||[]).filter(function(c){return c.is_client&&!on[c.username]});
+}
 function latest(){return clients().reduce(function(m,d){return Math.max(m,d.app_code||0)},0)}
 function ago(s){
   if(!s)return "-";
@@ -382,7 +390,7 @@ function rDev(){
   var cb=h("input",{type:"checkbox",onchange:function(e){st.onlyOn=e.target.checked;rows()}});cb.checked=st.onlyOn;
   var nNew=st.devices.length-clients().length;
   function tabBtn(id,label){return h("button",{class:"btn"+(st.tab===id?"":" ghost"),text:label,onclick:function(){st.tab=id;render(true)}})}
-  p.appendChild(h("div",{class:"tools"},[tabBtn("clients","Clients ("+clients().length+")"),tabBtn("new","New ("+nNew+")")]));
+  p.appendChild(h("div",{class:"tools"},[tabBtn("clients","Clients ("+(clients().length+noDevice().length)+")"),tabBtn("new","New ("+nNew+")")]));
   p.appendChild(h("div",{class:"tools"},[q,h("label",{class:"chk",style:"margin:0"},[cb,"Online only"])]));
   var tb=h("tbody");
   p.appendChild(h("div",{class:"tw"},[h("table",null,[
@@ -396,14 +404,15 @@ function rDev(){
       if(isClient(d)!==(st.tab==="clients"))return false;
       return !s||(d.username||"").toLowerCase().indexOf(s)>=0||(d.mac||"").toLowerCase().indexOf(s)>=0;
     });
-    empty.classList.toggle("hidden",list.length>0);
+    var ghosts=(st.tab==="clients"&&!st.onlyOn)?noDevice().filter(function(c){return !s||c.username.toLowerCase().indexOf(s)>=0}):[];
+    empty.classList.toggle("hidden",list.length+ghosts.length>0);
     list.forEach(function(d){
       var sel=h("select",{onchange:function(e){setDomain(d,e.target.value,sel)}});
       var defD=st.domains.filter(function(x){return x.is_default})[0];
       var oF=h("option",{value:"",text:"Follows default"+(defD?" (#"+defD.id+")":"")});
       if(d.domain_no==null)oF.selected=true;sel.appendChild(oF);
       st.domains.forEach(function(x){
-        var o=h("option",{value:String(x.id),text:"#"+x.id+(x.is_default?" (default)":"")+(x.active?"":" (off)")});
+        var o=h("option",{value:String(x.id),text:"#"+x.id+(x.is_default?" (default)":"")+(x.grp&&x.grp!==1?" [group "+x.grp+"]":"")+(x.active?"":" (off)")});
         if(x.id===d.domain_no)o.selected=true;sel.appendChild(o);
       });
       tb.appendChild(h("tr",null,[
@@ -421,8 +430,20 @@ function rDev(){
           // "Make client" بتبويب New بس (ما في زر Move to New بتبويب Clients)
           st.tab==="new"?h("button",{class:"btn",text:"Make client",onclick:function(){setClient(d,true)}}):null,
           st.tab==="new"?document.createTextNode(" "):null,
-          h("button",{class:"btn ghost",text:"Delete",onclick:function(){delClient(d)}})
+          h("button",{class:"btn ghost",text:"Delete",onclick:function(){delDevice(d)}})
         ])
+      ]));
+    });
+    ghosts.forEach(function(c){
+      var dd=st.domains.filter(function(x){return x.id===c.domain_id})[0];
+      var defD=st.domains.filter(function(x){return x.is_default})[0];
+      var dtxt=c.domain_id==null?("Follows default"+(defD?" (#"+defD.id+")":"")):("#"+c.domain_id+(dd&&dd.grp&&dd.grp!==1?" [group "+dd.grp+"]":""));
+      tb.appendChild(h("tr",null,[
+        h("td",null,[c.username,st.red[c.username]?h("span",{class:"rtag",title:"Every host failed for this customer. Last report: "+kwTime(st.red[c.username]),text:"All hosts failed"}):null]),
+        h("td",{class:"mono",text:"-"}),h("td",{text:"-"}),h("td",{text:"-"}),
+        h("td",null,[h("span",{class:"tag",style:"margin-left:0",title:"This client is saved but not signed in on any device right now (he switched to another account on his device). He appears here again as soon as a device uses this account.",text:"No device now"})]),
+        h("td",{text:dtxt}),
+        h("td",null,[h("button",{class:"btn ghost",text:"Delete",onclick:function(){delClient(c)}})])
       ]));
     });
   }
@@ -463,23 +484,26 @@ function rMac(){
     var f=h("form",{id:"mForm",class:"card",onsubmit:function(e){e.preventDefault();addMac()}},[
       h("div",{class:"form"},[
         h("div",null,[h("label",{text:"MAC address"}),h("input",{id:"mMac",placeholder:"8A:FB:03:5F:CB:9D",autocomplete:"off"})]),
-        h("div",null,[h("label",{text:"Device Key (6 digits)"}),h("input",{id:"mKey",placeholder:"123456",inputmode:"numeric",maxlength:"6",autocomplete:"off"})]),
+        h("div",null,[h("label",{text:"Device Key (6 digits, optional)"}),h("input",{id:"mKey",placeholder:"123456",inputmode:"numeric",maxlength:"6",autocomplete:"off"})]),
         h("div",null,[h("label",{text:"Username"}),h("input",{id:"mUser",autocomplete:"off"})]),
         h("div",null,[h("label",{text:"Password"}),h("input",{id:"mPass",autocomplete:"off"})]),
         h("div",null,[h("label",{text:"Domain"}),sel])]),
       h("button",{class:"btn",type:"submit",id:"mBtn",text:"Add"}),
-      h("div",{style:"color:var(--mute);font-size:12px;margin-top:10px",text:"When the client opens the app on the login screen, it signs in by itself within ~10 seconds. The password is deleted from the database as soon as it is delivered (or after 24 hours)."})]);
+      h("div",{style:"color:var(--mute);font-size:12px;margin-top:10px",text:"Device Key filled: for a NEW customer sitting on the login screen, it signs in by itself within ~10 seconds (the password is deleted once delivered, or after 24 hours). Device Key EMPTY: the playlist is pushed to a customer who is already inside the app (the device must have opened the app before); it appears as a new card on his Accounts page, he taps it to connect (delivered once, expires after 2 days)."})]);
     p.appendChild(f);
     p.appendChild(h("h3",{style:"margin:18px 0 8px;font-size:14px",text:"Waiting to be delivered"}));
     p.appendChild(h("div",{id:"mList"}));
+    p.appendChild(h("h3",{style:"margin:18px 0 8px;font-size:14px",text:"Pushed playlists (no Device Key)"}));
+    p.appendChild(h("div",{id:"mPush"}));
   }
   var sel2=$("mDom"),cur=sel2.value;clear(sel2);
   var oF2=h("option",{value:"",text:"Follows default"});
   if(!cur)oF2.selected=true;sel2.appendChild(oF2);
   st.domains.filter(function(x){return x.active}).forEach(function(x){
-    var o=h("option",{value:String(x.id),text:"#"+x.id+(x.is_default?" (default)":"")});
+    var o=h("option",{value:String(x.id),text:"#"+x.id+(x.is_default?" (default)":"")+(x.grp&&x.grp!==1?" [group "+x.grp+"]":"")});
     if(String(x.id)===cur)o.selected=true;sel2.appendChild(o);
   });
+  rPush();
   var l=$("mList");clear(l);
   if(!st.pend.length){l.appendChild(h("div",{class:"empty",text:"Nothing waiting"}));return}
   var tb=h("tbody");
@@ -490,15 +514,32 @@ function rMac(){
   });
   l.appendChild(h("div",{class:"tw"},[h("table",null,[h("thead",null,[h("tr",null,["MAC","Username","Domain","Added",""].map(function(t){return h("th",{text:t})}))]),tb])]));
 }
+function rPush(){
+  var l=$("mPush");if(!l)return;clear(l);
+  var list=st.push||[];
+  if(!list.length){l.appendChild(h("div",{class:"empty",text:"No pushed playlists yet"}));return}
+  var tb=h("tbody");
+  list.forEach(function(x){
+    var stt,cls="tag";
+    if(x.delivered_at){stt="Delivered "+kwTime(x.delivered_at)}
+    else if(new Date(x.expires_at)<new Date()){stt="Expired";cls="rtag";}
+    else{stt="Pending until "+kwTime(x.expires_at)}
+    tb.appendChild(h("tr",null,[h("td",{class:"mono",text:x.device_code}),h("td",{text:x.username}),
+      h("td",{text:(x.domain_id==null?"Follows default":"#"+x.domain_id)}),h("td",{text:kwTime(x.created_at)}),
+      h("td",null,[h("span",{class:cls,style:"margin-left:0",text:stt})])]));
+  });
+  l.appendChild(h("div",{class:"tw"},[h("table",null,[h("thead",null,[h("tr",null,["MAC","Username","Domain","Pushed","Status"].map(function(t){return h("th",{text:t})}))]),tb])]));
+}
 function addMac(){
   var mac=normMac($("mMac").value),key=$("mKey").value.trim(),u=$("mUser").value.trim(),pw=$("mPass").value,dom=($("mDom").value===""?null:parseInt($("mDom").value,10));
   if(!mac){toast("MAC must have 12 hex characters",true);return}
-  if(!/^\d{6}$/.test(key)){toast("Device Key must be 6 digits",true);return}
+  if(key!==""&&!/^\d{6}$/.test(key)){toast("Device Key must be 6 digits (or leave it empty to push to a customer inside the app)",true);return}
   if(!u||!pw){toast("Username and password are required",true);return}
   if(dom!==null&&isNaN(dom)){toast("Choose a domain",true);return}
+  var push=(key==="");
   $("mBtn").disabled=true;
-  api("/rest/v1/rpc/add_mac_user",{method:"POST",body:{p_mac:mac,p_key:key,p_username:u,p_password:pw,p_domain_id:dom}})
-   .then(function(){toast("Saved. Waiting for the client to open the app.");$("mMac").value="";$("mKey").value="";$("mUser").value="";$("mPass").value="";return load()})
+  api(push?"/rest/v1/rpc/push_playlist":"/rest/v1/rpc/add_mac_user",{method:"POST",body:push?{p_mac:mac,p_username:u,p_password:pw,p_domain_id:dom}:{p_mac:mac,p_key:key,p_username:u,p_password:pw,p_domain_id:dom}})
+   .then(function(){toast(push?"Pushed. It appears on the customer's Accounts page the next time the app opens or he opens that page.":"Saved. Waiting for the client to open the app.");$("mMac").value="";$("mKey").value="";$("mUser").value="";$("mPass").value="";return load()})
    .catch(function(e){toast(e.message,true)}).then(function(){$("mBtn").disabled=false});
 }
 function cancelMac(mac){
@@ -516,6 +557,13 @@ function kickDevice(d){
    .then(function(){toast("Kick sent to "+(d.username||d.mac)+". Signs out within ~30 seconds.")})
    .catch(function(e){toast(e.message,true)});
 }
+// حذف جهاز واحد (سطره وسجل جلساته) بدون ما نلمس باقي أجهزة نفس العميل
+function delDevice(d){
+  if(!confirm("Delete THIS device only?\n\n"+(d.username||"-")+"  ·  "+(d.mac||"")+"\n\nHis other devices stay. If the app is opened again on this device it will reappear."+(st.tab==="new"?"":"\nThe client himself stays in the list (shows as \"No device now\" if this was his last device).")))return;
+  api("/rest/v1/rpc/delete_device",{method:"POST",body:{p_device_code:d.mac}})
+   .then(function(){toast("Device deleted");return load()}).catch(function(e){toast(e.message,true)});
+}
+// حذف العميل كله (اسمه وكل أجهزته): من سطر "No device now"
 function delClient(d){
   if(!confirm("Delete "+d.username+" and all of their devices from the panel?\n\nIf the app is opened again it will reappear under New."))return;
   api("/rest/v1/rpc/delete_client",{method:"POST",body:{p_username:d.username}})
@@ -558,27 +606,33 @@ function rSw(){
 function rDom(){
   var p=$("pDom");
   // الصفحة بتتحدّث كل 10 ثواني وبتعيد بناء هالنموذج: منحفظ اللي عم تكتبه ومكان المؤشر قبل ما نمسح
+  var oldG=$("newGrp"),keepG=oldG?oldG.value:"1";
   var oldIn=$("newUrl"),keep=oldIn?oldIn.value:"",hadFocus=!!oldIn&&document.activeElement===oldIn;
   var selS=hadFocus?oldIn.selectionStart:0,selE=hadFocus?oldIn.selectionEnd:0;
   clear(p);
   var hide=h("input",{type:"checkbox",onchange:function(e){st.hide=e.target.checked;LS.set("n4_hide",st.hide?"1":"0");rDom()}});hide.checked=st.hide;
   var inp=h("input",{id:"newUrl",placeholder:"http://newdomain.com/"});
   inp.value=keep;
-  p.appendChild(h("div",{class:"row"},[inp,h("button",{class:"btn",text:"New",onclick:function(){addDomain(inp.value)}}),
+  var gIn=h("input",{id:"newGrp",type:"number",min:"1",step:"1",title:"Server group (1 = main server)",style:"width:70px;flex:none"});
+  gIn.value=keepG;
+  p.appendChild(h("div",{class:"row"},[inp,h("span",{style:"color:var(--mute);font-size:12px;align-self:center",text:"Group"}),gIn,h("button",{class:"btn",text:"New",onclick:function(){addDomain(inp.value)}}),
     h("label",{class:"chk",style:"margin:0 0 0 auto"},[hide,"Hide links"])]));
   if(hadFocus){inp.focus();try{inp.setSelectionRange(selS,selE)}catch(e){}}
   var tb=h("tbody");
   p.appendChild(h("div",{class:"tw"},[h("table",null,[
-    h("thead",null,[h("tr",null,["#","URL","Default","Active",""].map(function(x){return h("th",{text:x})}))]),tb])]));
+    h("thead",null,[h("tr",null,["#","URL","Group","Default","Active",""].map(function(x){return h("th",{text:x})}))]),tb])]));
   var count={};var defId=(st.domains.filter(function(x){return x.is_default})[0]||{}).id;
   st.devices.forEach(function(d){var k=(d.domain_no==null?defId:d.domain_no);count[k]=(count[k]||0)+1});
   if(!st.domains.length)p.appendChild(h("div",{class:"empty",text:"No domains"}));
   st.domains.forEach(function(x){
     var act=h("input",{type:"checkbox",onchange:function(e){toggleActive(x,e.target)}});act.checked=!!x.active;
+    var grpIn=h("input",{type:"number",min:"1",step:"1",style:"width:64px",title:"Server group"});grpIn.value=String(x.grp||1);
+    grpIn.onchange=function(){setGroup(x,grpIn)};
     var def=x.is_default?h("span",{class:"tag",text:"Default"}):h("button",{class:"btn ghost",text:"Set default",onclick:function(){setDefault(x)}});
     tb.appendChild(h("tr",null,[
       h("td",{text:String(x.id)}),
       h("td",{class:"mono",text:mask(x.url)+(count[x.id]?"  ("+count[x.id]+" devices)":"")}),
+      h("td",null,[grpIn]),
       h("td",null,[def]),
       h("td",null,[h("label",{class:"sw"},[act,h("span")])]),
       h("td",null,[h("button",{class:"btn ghost",text:"Delete",onclick:function(){delDomain(x,count[x.id]||0)}})])
@@ -590,8 +644,18 @@ function addDomain(url){
   if(!/^https?:\/\/.+/i.test(url)){toast("URL must start with http:// or https://",true);return}
   if(!/\/$/.test(url))url+="/";
   var id=st.domains.reduce(function(m,d){return Math.max(m,d.id)},0)+1;
-  api("/rest/v1/domains",{method:"POST",body:{id:id,url:url,is_default:false,active:true}})
+  var g=parseInt(($("newGrp")||{}).value,10);if(isNaN(g)||g<1)g=1;
+  api("/rest/v1/domains",{method:"POST",body:{id:id,url:url,is_default:false,active:true,grp:g}})
    .then(function(){var ni=$("newUrl");if(ni)ni.value="";toast("Domain added");return load()}).catch(function(e){toast(e.message,true)});
+}
+function setGroup(x,inp){
+  var g=parseInt(inp.value,10);
+  if(isNaN(g)||g<1){inp.value=String(x.grp||1);toast("Group must be 1 or more",true);return}
+  if(x.is_default&&g!==1){inp.value=String(x.grp||1);toast("The default domain must stay in group 1",true);return}
+  var users=st.devices.filter(function(d){return d.domain_no===x.id}).length;
+  if(users&&!confirm("Domain #"+x.id+" is pinned to "+users+" device(s). Changing its group changes where those customers switch when it fails. Continue?")){inp.value=String(x.grp||1);return}
+  api("/rest/v1/domains?id=eq."+x.id,{method:"PATCH",body:{grp:g},prefer:"return=representation"})
+   .then(function(r){if(!r||!r.length)throw new Error("Not saved");x.grp=g;toast("Group of #"+x.id+" set to "+g)}).catch(function(e){inp.value=String(x.grp||1);toast(e.message,true)});
 }
 function toggleActive(x,box){
   var v=box.checked;
@@ -607,6 +671,7 @@ function delDomain(x,n){
 }
 function setDefault(x){
   if(!x.active){toast("Activate this domain first",true);return}
+  if(x.grp&&x.grp!==1){toast("Only a domain in group 1 can be the default",true);return}
   api("/rest/v1/rpc/set_default_domain",{method:"POST",body:{p_id:x.id}})
    .then(function(){toast("Default changed");return load()}).catch(function(e){toast(e.message,true)});
 }
