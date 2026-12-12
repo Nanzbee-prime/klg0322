@@ -172,7 +172,7 @@ var LS={get:function(k){try{return localStorage.getItem(k)}catch(e){return null}
 
 var cfg={url:LS.get("n4_url")||"https://rqeglwzcyczvlqppftoj.supabase.co",key:LS.get("n4_key")||"sb_publishable_zazAI4-a9llxCmvtsM9yBg_v3wHmMs7"};
 var sess=null; try{sess=JSON.parse(LS.get("n4_sess")||"null")}catch(e){}
-var st={devices:[],domains:[],cm:{},red:{},sw:[],pr:{},pend:[],push:[],tab:"clients",page:"dash",q:"",onlyOn:false,hide:LS.get("n4_hide")==="1",timer:null};
+var st={devices:[],domains:[],cm:{},red:{},sw:[],pr:{},pend:[],push:[],gnames:{},tab:"clients",page:"dash",q:"",onlyOn:false,hide:LS.get("n4_hide")==="1",timer:null};
 
 function h(tag,attrs,kids){
   var e=document.createElement(tag);
@@ -268,8 +268,10 @@ function load(){
     st.page==="mac"?api("/rest/v1/rpc/list_pending",{method:"POST",body:{}}).catch(function(){return null}):Promise.resolve(null),
     st.page==="dash"?api("/rest/v1/rpc/app_latest",{method:"POST",body:{}}).catch(function(){return null}):Promise.resolve(null),
     st.page==="sw"?api("/rest/v1/domain_switches?select=*&order=created_at.desc&limit=100").catch(function(){return null}):Promise.resolve(null),
-    st.page==="mac"?api("/rest/v1/pushed_playlists?select=id,device_code,username,domain_id,created_at,expires_at,delivered_at&order=id.desc&limit=50").catch(function(){return null}):Promise.resolve(null)
+    st.page==="mac"?api("/rest/v1/pushed_playlists?select=id,device_code,username,domain_id,created_at,expires_at,delivered_at&order=id.desc&limit=50").catch(function(){return null}):Promise.resolve(null),
+    st.page==="dom"?api("/rest/v1/server_groups?select=grp,name").catch(function(){return null}):Promise.resolve(null)
   ]).then(function(r){
+    if(r[8]){st.gnames={};r[8].forEach(function(x){st.gnames[x.grp]=x.name})}
     if(r[7])st.push=r[7];
     if(r[6])st.sw=r[6];
     if(r[5])st.upd=r[5];
@@ -605,6 +607,8 @@ function rSw(){
 }
 function rDom(){
   var p=$("pDom");
+  // لو عم تكتب اسم سيرفر: ما نعيد بناء الصفحة (التحديث التلقائي كان رح يمسح اللي كتبته)
+  var ae=document.activeElement;if(ae&&ae.classList&&ae.classList.contains("gname"))return;
   // الصفحة بتتحدّث كل 10 ثواني وبتعيد بناء هالنموذج: منحفظ اللي عم تكتبه ومكان المؤشر قبل ما نمسح
   var oldG=$("newGrp"),keepG=oldG?oldG.value:"1";
   var oldIn=$("newUrl"),keep=oldIn?oldIn.value:"",hadFocus=!!oldIn&&document.activeElement===oldIn;
@@ -638,6 +642,39 @@ function rDom(){
       h("td",null,[h("button",{class:"btn ghost",text:"Delete",onclick:function(){delDomain(x,count[x.id]||0)}})])
     ]));
   });
+  // أسماء السيرفرات اللي بتظهر للعميل بنافذة Add Playlist (اسم لكل مجموعة)
+  var grps=[];st.domains.forEach(function(x){var g=x.grp||1;if(grps.indexOf(g)<0)grps.push(g)});
+  grps.sort(function(a,b){return a-b});
+  if(grps.length){
+    p.appendChild(h("h3",{text:"Server names",style:"margin:24px 0 4px;font-size:15px"}));
+    p.appendChild(h("div",{style:"color:var(--mute);font-size:12px;margin-bottom:8px",text:"Shown to customers in Add Playlist, only when 2 or more groups have an active domain. Leave empty to show \"Nanzbee N\"."}));
+    var tb2=h("tbody");
+    grps.forEach(function(g){
+      var nIn=h("input",{class:"gname",maxlength:"40",placeholder:"Nanzbee "+g,style:"width:260px"});
+      nIn.value=st.gnames[g]||"";
+      nIn.onchange=function(){setGroupName(g,nIn)};
+      var act=st.domains.filter(function(x){return (x.grp||1)===g&&x.active}).length;
+      tb2.appendChild(h("tr",null,[
+        h("td",{text:"Group "+g}),
+        h("td",null,[nIn]),
+        h("td",{text:act?(act+" active domain"+(act>1?"s":"")):"No active domain (hidden from customers)"})
+      ]));
+    });
+    p.appendChild(h("div",{class:"tw"},[h("table",null,[
+      h("thead",null,[h("tr",null,["Group","Name shown to customers","Status"].map(function(x){return h("th",{text:x})}))]),tb2])]));
+  }
+}
+function setGroupName(g,inp){
+  var v=(inp.value||"").trim();
+  if(v.length>40){inp.value=st.gnames[g]||"";toast("Name must be 40 characters or less",true);return}
+  var req=v===""
+    ?api("/rest/v1/server_groups?grp=eq."+g,{method:"DELETE"})
+    :api("/rest/v1/server_groups?on_conflict=grp",{method:"POST",body:{grp:g,name:v},prefer:"resolution=merge-duplicates,return=representation"});
+  req.then(function(){
+    if(v==="")delete st.gnames[g];else st.gnames[g]=v;
+    inp.value=v;
+    toast(v===""?"Name cleared (customers see Nanzbee "+g+")":"Name saved");
+  }).catch(function(e){inp.value=st.gnames[g]||"";toast(e.message,true)});
 }
 function addDomain(url){
   url=(url||"").trim();
@@ -725,7 +762,7 @@ $("bCodeOut").addEventListener("click",logout);
 $("bOut").addEventListener("click",logout);
 $("bRef").addEventListener("click",load);
 Array.prototype.forEach.call(document.querySelectorAll("nav button[data-p]"),function(b){
-  b.addEventListener("click",function(){st.page=b.dataset.p;render(true);if(st.page==="mac"||st.page==="sw")load()});
+  b.addEventListener("click",function(){st.page=b.dataset.p;render(true);if(st.page==="mac"||st.page==="sw"||st.page==="dom")load()});
 });
 boot();
 })();
